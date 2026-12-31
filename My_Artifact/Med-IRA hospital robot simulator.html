@@ -1,0 +1,232 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Med-IRA hospital robot simulator</title>
+<meta name="claude:search" content="A 3D simulation of Med-IRA, a hospital assistant robot. Send it to destinations, run room patrols and medicine delivery, raise patient requests, and explore an exploded view and assembly animation of the robot.">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef3f6;--card:#fff;--ink:#18303f;--line:#c9d8e1;--blue:#0a6fb0;--red:#c8372d;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101d26;--card:#182a36;--ink:#e3eef5;--line:#304a5b;--blue:#2f9bdc;--red:#ef6258;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101d26;--card:#182a36;--ink:#e3eef5;--line:#304a5b;--blue:#2f9bdc;--red:#ef6258;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px 'Atkinson Hyperlegible',sans-serif}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:10px;padding:10px}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+#view{position:relative;height:66vh;min-height:360px;overflow:hidden;background:var(--card);border:1px solid var(--line)}
+section{background:var(--card);border:1px solid var(--line);padding:10px;margin-bottom:10px}
+h1{font-size:20px;margin:10px 10px 0}h2{font-size:15px;margin:0 0 6px}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--blue);border-radius:5px;padding:6px 9px;margin:2px}
+button{cursor:pointer}button:hover{background:var(--blue);color:#fff}
+.lab{position:absolute;transform:translate(-50%,-50%);background:var(--card);border:1px solid var(--line);padding:1px 5px;font-size:11px;white-space:nowrap;pointer-events:none}
+#screen{border:3px solid var(--blue);border-radius:10px}table{width:100%;border-collapse:collapse}td{border-bottom:1px solid var(--line);padding:3px}
+#alerts{color:var(--red);max-height:130px;overflow:auto}.chip{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:2px 6px;margin:2px;font-size:12px;opacity:.55}.chip.on{opacity:1;background:var(--blue);color:#fff}.chip.on.bad{background:var(--red)}#parts button{display:block;width:100%;text-align:left}
+</style></head><body>
+<h1>Med-IRA hospital assistant</h1>
+<main><div>
+<div id="view"></div>
+<section><h2>Mission control</h2>
+<input id="cmd" placeholder="Take me to the pharmacy" size="28"><button data-a="go">Go</button><br>
+<button data-a="patrol">Start patrol</button><button data-a="stop">Stop patrol</button><button data-a="meds">Start medicine delivery</button><button data-a="pause">Pause mission</button><button data-a="resume">Resume mission</button><button data-a="emergency">Emergency alert</button><button data-a="reset">Reset simulation</button><button data-a="explode">Exploded view</button><button data-a="assemble">Assemble robot</button><br>
+Camera: <button data-v="floor">Floor</button><button data-v="follow">Follow</button><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="top">Top</button> Drag to rotate, scroll or pinch to zoom.<br>
+<label>Patient replies <select id="sim"><option value="manual">I choose</option><option value="auto">Simulated at random</option></select></label> <label>Timeout (s) <input id="timeout" type="number" value="12" min="4" style="width:70px"></label>
+</section></div>
+<aside>
+<section id="asm" hidden><h2>Robot assembly</h2><button data-a="play">Play</button><button data-a="hold">Pause</button><button data-a="step">Step</button><button data-a="rewind">Reset</button><button data-a="explode">Explode all</button><button data-a="exit">Back to hospital</button>
+<p id="stage"></p><p id="info">Select a component to see its purpose.</p><div id="parts"></div>
+<p><b>How it connects.</b> The battery feeds the power distribution board, which supplies the motor driver and, through voltage regulators, the computer and servos. The computer reads the camera, range sensors and microphone, drives the screen, speaker and communication module, and sends speed commands to the motor driver. The driver powers the two DC motors, which turn the wheels; the caster only supports.</p>
+<p>All 3D parts are conceptual. No hardware has been selected yet.</p></section>
+<div id="ops">
+<section><h2>Evaluation scenarios</h2><div id="scen"></div><p id="step"></p><button data-a="recover">Manual recovery</button><button data-a="recoverHome">Recover and return home</button><br><label><input type="checkbox" id="repeat"> Repeat patrol continuously</label></section>
+<section><h2>Robot state</h2><div id="ind"></div><hr><div id="states"></div></section>
+<section id="screen"><h2>Robot touchscreen</h2><p id="msg"></p><div id="choices"></div><hr>
+<label>Patient request from <select id="room"></select></label><br><span id="reqs"></span></section>
+<section><h2>Dashboard</h2><table id="dash"></table></section>
+<section><h2>Alerts at nurse station</h2><div id="alerts">None</div></section>
+<section><h2>Patrol and medicine (all simulated)</h2><table id="sched"></table></section>
+</div></aside></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),T=THREE,V=(x,y,z)=>new T.Vector3(x,y,z);
+/* ===== scene ===== */
+const view=$('view'),R=new T.WebGLRenderer({antialias:true,alpha:true});R.shadowMap.enabled=true;R.setPixelRatio(Math.min(devicePixelRatio,2));view.appendChild(R.domElement);
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(45,1,.1,300),hosp=new T.Group();scene.add(hosp,new T.HemisphereLight(0xffffff,0x667788,.75));
+const sun=new T.DirectionalLight(0xffffff,.55);sun.position.set(10,25,12);sun.castShadow=true;Object.assign(sun.shadow.camera,{left:-25,right:25,top:20,bottom:-20});sun.shadow.mapSize.set(2048,2048);scene.add(sun);
+const mats={},mat=c=>mats[c]||(mats[c]=new T.MeshStandardMaterial({color:c,roughness:.6}));
+function mesh(geo,c,x,y,z,p=hosp){const m=new T.Mesh(geo,typeof c=='object'?c:mat(c));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m}
+const box=(w,h,d,c,x,y,z,p)=>mesh(new T.BoxGeometry(w,h,d),c,x,y,z,p),cyl=(r,h,c,x,y,z,p)=>mesh(new T.CylinderGeometry(r,r,h,28),c,x,y,z,p),ball=(r,c,x,y,z,p)=>mesh(new T.SphereGeometry(r,20,16),c,x,y,z,p);
+const labels=[];function label(text,obj,h=0){const d=document.createElement('div');d.className='lab';d.textContent=text;view.appendChild(d);const l={d,obj,h};labels.push(l);return l}
+/* ===== hospital map ===== */
+const LOC={};const rooms=['201','202','203','204','205'];
+function person(x,z,c,p=hosp){const g=new T.Group();g.position.set(x,0,z);p.add(g);cyl(.3,1.1,c,0,.65,0,g);ball(.25,0xd9a074,0,1.45,0,g);return g}
+box(42,.2,23,0xcfdbe2,0,-.11,0);box(40,.02,6,0xe9eef1,0,0,0);
+function wall(w,d,x,z){box(w,1.1,d,0xf4f7f9,x,.55,z)}
+function area(key,name,x,w,s,stopX,stopZ){const door=x-1,e=x-w/2;
+ wall(door-1.2-e,.15,(door-1.2+e)/2,3*s);wall(e+w-door-1.2,.15,(e+w+door+1.2)/2,3*s);wall(w,.15,x,11*s);wall(.15,8,e,7*s);wall(.15,8,e+w,7*s);
+ LOC[key]={name,door,x:stopX,z:stopZ};const a=new T.Object3D();a.position.set(x,1.6,9.5*s);hosp.add(a);label(name,a)}
+rooms.forEach((r,i)=>{const x=-16+i*8;area(r,'Room '+r,x,8,-1,x,-7);
+ box(1.8,.5,3.2,0x8fb4cc,x+2,.45,-8);box(1.6,.15,2.9,0xffffff,x+2,.75,-8);box(1.2,.2,.6,0xdfeaf2,x+2,.9,-9.1);box(.8,.25,1.9,0x5b9a8b,x+2,.95,-7.6);ball(.3,0xd9a074,x+2,1.15,-9);
+ box(.8,.8,.8,0xb08a63,x+3.3,.4,-10);box(.6,.45,.1,0x22303a,x+3.3,1.5,-10.3);cyl(.04,2,0x8899a6,x+.6,1,-10);box(.25,.4,.15,0x7fd0e8,x+.6,2,-10)});
+[['reception','Reception',-15,10],['nurse','Nurse station',-5,10],['pharmacy','Pharmacy',5,10],['doctor','Doctor’s cabin',15,10]].forEach(([k,n,x,w])=>{area(k,n,x,w,1,x-1,6);
+ box(3.5,1,1,0x4f7f9f,x+.5,.5,8);person(x+.5,9.2,k=='doctor'?0xffffff:0x2a8f9c);
+ if(k=='pharmacy')for(let i=0;i<12;i++)box(.45,.5,.4,[0xd9534f,0x4a90d9,0x5cb85c][i%3],x-2+(i%6)*.8,1+Math.floor(i/6)*.7,10.6)});
+LOC.home={name:'Home station',door:18.5,x:18.5,z:-2.2};
+box(1.6,.04,1.6,0x2b8fd0,18.5,.02,-2.2);box(1,.9,.2,0x37424c,18.5,.45,-2.85);const chg=new T.MeshStandardMaterial({color:0x2266aa});box(.5,.12,.05,chg,18.5,.75,-2.73);cyl(.03,.7,0x8899a6,19,1.2,-2.85);ball(.09,0x22aaff,19,1.55,-2.85);
+const ho=new T.Object3D();ho.position.set(18.5,1.8,-2.7);hosp.add(ho);label('Home station and dock',ho);
+const hum=person(0,0,0xe07b39);hum.visible=false;
+const cart=new T.Group();cart.position.set(1.5,0,.3);hosp.add(cart);box(1,.8,.7,0xe0a030,0,.6,0,cart);
+const walkers=[person(-6,1.9,0x7a5fa8),person(12,-1.8,0xc06050)];walkers[0].vx=1;walkers[1].vx=-.8;
+/* ===== robot (15 parts, listed in assembly order) ===== */
+const bot=new T.Group();scene.add(bot);const parts=[],wheels=[];
+const W=0xf2f5f7,D=0x37424c,led=new T.MeshStandardMaterial({color:0x22aaff,emissive:0x1188dd}),lamp=new T.MeshStandardMaterial({color:0x552222}),clear=new T.MeshStandardMaterial({color:W,transparent:true,opacity:.55});
+function part(name,y,info,build){const g=new T.Group();g.userData={name,y,info,i:parts.length};bot.add(g);build(g);parts.push(g);return g}
+part('Bottom chassis and sensors',.25,'Base plate carrying all loads, with front range sensors and a lidar-style scanner for obstacles.',g=>{cyl(.56,.16,D,0,0,0,g);cyl(.575,.04,led,0,.03,0,g);[-.25,0,.25].forEach(x=>box(.1,.07,.05,0x111111,x,-.02,.56,g));cyl(.09,.07,0x111111,0,.11,.43,g)});
+part('DC motors',.25,'Two geared motors. Different left and right speeds steer the robot (differential drive).',g=>[-.34,.34].forEach(x=>cyl(.09,.3,0x9aa4ad,x,-.02,0,g).rotation.z=Math.PI/2));
+part('Wheel assembly',.26,'Two driven wheels that move and turn the robot.',g=>[-.63,.63].forEach(x=>{const w=new T.Group();w.position.x=x;g.add(w);cyl(.26,.12,0x20252a,0,0,0,w).rotation.z=Math.PI/2;box(.14,.36,.06,led,0,0,0,w);wheels.push(w)}));
+part('Caster wheel',.09,'Free-swivelling support at the rear and front that stops tipping.',g=>[-.42,.38].forEach(z=>ball(.09,0x20252a,0,0,z,g)));
+part('Battery pack',.42,'Rechargeable pack placed low to keep the centre of mass down.',g=>{box(.65,.16,.45,0x2d7a4b,0,0,0,g)});
+part('Motor driver and power board',.56,'Distributes regulated power and drives the motors from the computer’s commands.',g=>{box(.6,.04,.4,0x1f6f43,0,0,0,g);[-.18,0,.18].forEach(x=>box(.1,.08,.12,D,x,.05,0,g))});
+let drawer;part('Medicine storage compartment',.77,'Drawer that opens for delivery. A real build would add a lock.',g=>{box(.82,.34,.66,clear,0,0,0,g);drawer=new T.Group();g.add(drawer);box(.6,.22,.06,led,0,0,.34,drawer);box(.54,.04,.45,D,0,-.09,.1,drawer);[-.15,.05].forEach(x=>box(.12,.09,.2,0xd9534f,x,-.03,.15,drawer))});
+part('Internal electronics mounting plate',.97,'Deck that holds the computer and communication boards.',g=>{box(.8,.04,.6,0xaab4bc,0,0,0,g)});
+part('Main processing unit',1.04,'Single-board computer (suggested: Raspberry Pi) for navigation and interaction logic.',g=>{box(.36,.07,.26,0x238a55,-.14,0,0,g);box(.1,.04,.1,D,-.14,.06,0,g)});
+part('Communication module',1.04,'Wi-Fi link used to send alerts to the nurse station.',g=>{box(.18,.06,.18,0x2456a6,.22,0,0,g);cyl(.015,.3,D,.29,.16,-.06,g)});
+part('Robotic arms and servo motors',1.34,'Two small arms with shoulder and elbow servos for gestures and light items.',g=>[-1,1].forEach(s=>{ball(.11,D,.56*s,.12,0,g);box(.11,.36,.13,W,.62*s,-.1,0,g).rotation.z=.2*s;ball(.07,led,.65*s,-.3,0,g);box(.09,.26,.1,W,.66*s,-.44,.05,g);ball(.08,D,.66*s,-.6,.08,g)}));
+const cv=document.createElement('canvas');cv.width=256;cv.height=192;const tex=new T.CanvasTexture(cv);
+part('Touchscreen display',1.34,'Chest screen for questions, requests and status, mounted on the front body shell.',g=>{cyl(.46,.66,clear,0,0,0,g);box(.6,.46,.05,D,0,0,.45,g);mesh(new T.PlaneGeometry(.54,.4),new T.MeshBasicMaterial({map:tex}),0,0,.478,g)});
+part('Microphone and speaker module',1.74,'Hears spoken requests and speaks replies. This simulation uses typed commands.',g=>{cyl(.23,.12,D,0,0,0,g);[-.08,0,.08].forEach(x=>box(.04,.07,.02,led,x,0,.23,g))});
+const fc=document.createElement('canvas');fc.width=256;fc.height=160;{const c=fc.getContext('2d');c.fillStyle='#0c1a26';c.fillRect(0,0,256,160);c.strokeStyle=c.fillStyle='#4fd0ff';c.lineWidth=10;[75,181].forEach(x=>{c.beginPath();c.arc(x,65,18,0,7);c.fill()});c.beginPath();c.arc(128,85,40,.5,2.64);c.stroke()}
+part('Robot head and display',2.06,'Friendly digital face that shows the robot is attentive.',g=>{box(.82,.52,.56,W,0,0,0,g);mesh(new T.PlaneGeometry(.68,.4),new T.MeshBasicMaterial({map:new T.CanvasTexture(fc)}),0,0,.282,g);[-.44,.44].forEach(x=>cyl(.11,.07,led,x,0,0,g).rotation.z=Math.PI/2)});
+part('Camera and vision sensor module',2.42,'Camera for navigation and recognition. The beacon on top signals emergencies.',g=>{box(.36,.15,.22,D,0,0,0,g);cyl(.05,.05,led,0,0,.12,g).rotation.x=Math.PI/2;ball(.07,lamp,0,.14,0,g)});
+parts.forEach(g=>g.position.y=g.userData.y);
+const tags=parts.map((g,i)=>label((i+1)+'. '+g.userData.name,g));
+const links=parts.map(()=>{const l=new T.Line(new T.BufferGeometry(),new T.LineBasicMaterial({color:0x22aaff}));scene.add(l);return l});
+/* ===== screen, dashboard, alerts ===== */
+const S={at:'home',docked:true,bat:100,kind:'',job:null,act:'Idle',dest:'–',nav:'Ready',paused:false,emergency:false,mode:'ops',clock:538,patrol:{},med:{}};
+const MED=rooms.map((r,i)=>({r,t:540+i*15,m:'Medicine '+'ABCDE'[i],p:'Patient '+'ABCDE'[i]}));
+const hm=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+function screen(text,opts=[]){$('msg').textContent=text;$('choices').textContent='';opts.forEach(([n,f])=>{const b=document.createElement('button');b.textContent=n;b.onclick=f;$('choices').appendChild(b)});
+ const c=cv.getContext('2d');c.fillStyle='#08395c';c.fillRect(0,0,256,192);c.fillStyle='#fff';c.font='bold 20px sans-serif';c.textAlign='center';let line='',y=45;text.split(' ').forEach(w=>{if((line+w).length>22){c.fillText(line,128,y);y+=26;line=''}line+=w+' '});c.fillText(line,128,y);opts.slice(0,3).forEach(([n],i)=>{c.fillStyle='#22aaff';c.fillRect(8+i*82,140,76,36);c.fillStyle='#fff';c.font='13px sans-serif';c.fillText(n,46+i*82,163)});tex.needsUpdate=true}
+const log=[];function alertN(t){log.unshift(hm(S.clock)+' '+t);$('alerts').textContent='';log.forEach(x=>{const d=document.createElement('div');d.textContent=x;$('alerts').appendChild(d)})}
+const STATES=['IDLE AT HOME','NAVIGATING','PATIENT PATROL','PATIENT INTERACTION','MEDICINE DELIVERY','RETURNING HOME','CHARGING','OBSTACLE DETECTED','COLLISION DETECTED','STUCK','MANUAL RECOVERY'];
+function state(){if(S.rec>0)return'MANUAL RECOVERY';if(S.stuck)return S.age<2?'COLLISION DETECTED':'STUCK';if(/Obstacle|Avoiding|another/.test(S.nav)&&S.dest!='–')return'OBSTACLE DETECTED';if(S.docked)return S.bat<100?'CHARGING':'IDLE AT HOME';if(S.act=='Returning home')return'RETURNING HOME';if(S.kind=='meds'||S.act=='Delivering medicine')return'MEDICINE DELIVERY';if(S.dest=='–'&&S.kind=='patrol')return'PATIENT INTERACTION';if(S.kind=='patrol')return'PATIENT PATROL';return'NAVIGATING'}
+function dash(){const rows={'Location':S.at?LOC[S.at].name:'Corridor or doorway','Activity':S.act,'Destination':S.dest,'Navigation':S.paused?'Paused':S.nav,'Emergency':S.emergency?'ACTIVE':'Clear','Battery':Math.floor(S.bat)+'%','Charging':S.docked?(S.bat<100?'Charging':'Full, on dock'):'Not charging','Dock link':S.docked?'Connected':'Wireless','Error':S.stuck?'COLLISION DETECTED. STUCK / MANUAL ASSISTANCE REQUIRED':'None','Simulated time':hm(S.clock)};
+ $('dash').innerHTML=Object.entries(rows).map(([k,v])=>`<tr><td>${k}</td><td><b>${v}</b></td></tr>`).join('');
+ const st=state(),chip=(n,on,bad)=>`<span class="chip${on?' on':''}${bad?' bad':''}">${n}</span>`;
+ $('states').innerHTML=STATES.map(n=>chip(n,n==st,/COLL|STUCK|OBST/.test(n))).join('');
+ $('ind').innerHTML=chip('HOME',S.docked)+chip('CHARGING',S.docked&&S.bat<100)+chip('BUSY',!!S.job||S.moving)+chip('LOW BATTERY',S.bat<20,true);
+ $('sched').innerHTML='<tr><td>Room</td><td>Patrol</td><td>Medicine</td><td>Delivery</td></tr>'+MED.map(m=>`<tr><td>${m.r}</td><td>${S.patrol[m.r]||'Not checked'}</td><td>${m.m}, ${hm(m.t)}</td><td>${S.med[m.r]||'Pending'}</td></tr>`).join('')}
+/* ===== mission engine and navigation ===== */
+let gen=0,waits=[];const until=fn=>new Promise((ok,no)=>waits.push({fn,ok,no,g:gen}));
+const sleep=s=>{let t=0;return until(dt=>(t+=dt)>=s)};
+function cancel(){gen++;waits.splice(0).forEach(w=>w.no('cancel'));route.visible=false;drawer.position.z=0;S.force=null;S.pending=null;S.demo=false;S.detour=false;if(!S.stuck){S.emergency=false;hum.visible=false}S.paused=false;S.nav='Ready';S.dest='–';S.act='Idle'}
+function run(fn){cancel();fn().catch(e=>{if(e!=='cancel')console.error(e)})}
+const route=new T.Line(new T.BufferGeometry(),new T.LineBasicMaterial({color:0x0088ff}));hosp.add(route);route.frustumCulled=false;
+async function goTo(k){const L=LOC[k],p=bot.position;if(S.at===k&&p.distanceTo(V(L.x,0,L.z))<.2)return;
+ const pts=[];if(Math.abs(p.z)>3){const d=Object.values(LOC).reduce((a,b)=>Math.abs(b.door-p.x)<Math.abs(a.door-p.x)?b:a).door;pts.push(V(d,0,Math.sign(p.z)*4.3),V(d,0,0))}
+ if(k=='home')pts.push(V(18.5,0,0),V(18.5,0,-1.3));else pts.push(V(L.door,0,0),V(L.door,0,Math.sign(L.z)*4.3),V(L.x,0,L.z));
+ S.dest=L.name;S.at=null;S.docked=false;route.geometry.setFromPoints([p.clone(),...pts].map(v=>V(v.x,.06,v.z)));route.visible=true;
+ for(const q of pts)await until(dt=>drive(q,dt));
+ if(k=='home'){S.nav='Aligning with dock';await until(dt=>{if(S.stuck)return false;const d=Math.atan2(Math.sin(-bot.rotation.y),Math.cos(-bot.rotation.y));if(Math.abs(d)>.02){bot.rotation.y+=d*Math.min(1,dt*5);return false}bot.rotation.y=0;p.z=Math.max(-2.2,p.z-dt*.5);return p.z<=-2.2});S.docked=true}
+ route.visible=false;S.at=k;S.nav='Destination reached';S.dest='–'}
+function drive(q,dt){const p=bot.position;if(S.stuck)return false;let tx=q.x,tz=q.z,speed=3;S.nav='Navigating';
+ const rest=Math.abs(q.x-p.x),dir=Math.sign(q.x-p.x),lane=Math.abs(q.z)<.1&&Math.abs(p.z)<2.2&&rest>.3;
+ if(S.pending&&lane&&Math.abs(p.z)<.3&&rest>6){S.scen=S.pending;S.pending=null;S.age=0;S.wait=0;S.detour=false;hum.visible=true;hum.position.set(p.x+dir*(S.scen=='A'?3.5:1.3),0,S.scen=='A'?0:.9)}
+ if(lane){const ahead=(cart.position.x-p.x)*dir;
+  if(ahead>-1.3&&ahead<3&&rest>1){tz=-1.2;tx=p.x+dir*1.2;S.nav='Avoiding obstacle'}
+  else if(S.detour&&hum.visible&&(hum.position.x-p.x)*dir>-1){tz=1.3;tx=p.x+dir*.4;S.nav='Taking another route'}
+  else if(Math.abs(p.z)>.1)tx=p.x+dir*Math.min(1.5,rest)}
+ const dx=tx-p.x,dz=tz-p.z,d=Math.hypot(dx,dz)||1;
+ for(const w of [...walkers,hum]){if(!w.visible||(w==hum&&S.scen=='B'))continue;const a=w.position.x-p.x,b=w.position.z-p.z,f=(a*dx+b*dz)/d,l=Math.abs(a*dz-b*dx)/d;
+  if(f>0&&f<1.5&&l<.85){S.nav='Obstacle detected, stopped';if(w==hum&&(S.wait+=dt)>3)S.detour=true;return false}
+  if(f>0&&f<2.8&&l<.85){speed=1.2;S.nav='Obstacle detected, slowing'}}
+ const h=Math.atan2(dx,dz),diff=Math.atan2(Math.sin(h-bot.rotation.y),Math.cos(h-bot.rotation.y));bot.rotation.y+=diff*Math.min(1,dt*10);const step=Math.min(d,speed*dt);p.x+=dx/d*step;p.z+=dz/d*step;S.moving=true;wheels.forEach(w=>w.rotation.x+=step/.26);
+ return Math.hypot(q.x-p.x,q.z-p.z)<.06}
+async function goHome(){S.act='Returning home';screen('Returning to home station');await goTo('home');S.act='Idle';screen('At home station. Ready for the next task.')}
+function mission(fn,kind){if(S.stuck){screen('Manual recovery required first.');return}if(S.bat<20&&kind!='emergency'){screen('Battery low. Charging first.');return}
+ exit();$('step').textContent='';run(async()=>{S.job={fn,kind};S.kind=kind;await fn();S.job=null;S.kind='';await sleep(3);await goHome()})}
+function lowBattery(){const job=S.job;S.lowRun=true;run(async()=>{alertN('Low battery ('+Math.floor(S.bat)+'%). Returning home to charge.');S.kind='';await goHome();await until(()=>S.bat>=90);if(job)mission(job.fn,job.kind)})}
+function recover(home){if(!S.stuck||S.rec>0)return;S.rec=3;S.after=home;screen('Manual recovery: staff clearing the obstruction.')}
+/* ===== patrol and patient interaction ===== */
+async function ask(text,opts,room){let ans=null,t=0,repeated=false;const lim=Math.max(4,+$('timeout').value||12),auto=$('sim').value=='auto',forced=S.force&&S.force(room,opts),pick=forced||(Math.random()<.2?null:opts[Math.random()<.75?0:opts.length-1]);
+ const show=x=>screen(x,opts.map(o=>[o,()=>ans=o]));show(text);
+ await until(dt=>{t+=dt;if((auto||forced)&&pick&&t>2.5)ans=pick;if(!repeated&&t>lim/2){repeated=true;show('Repeating, Room '+room+': '+text)}return ans||t>=lim});screen('Thank you.');return ans}
+async function toNurse(msg){S.emergency=true;S.act='Getting help';screen(msg);alertN(msg);await goTo('nurse');screen(msg+' Nurse notified.');await sleep(4);S.emergency=false}
+let next=0;async function patrol(){for(;;){const r=rooms[next];S.act='Patrolling';screen('Going to Room '+r);await goTo(r);
+ const a=await ask('Hello! Are you alright? Do you need any assistance?',['YES','NO','NEED HELP'],r);const last=next==4;next=(next+1)%5;
+ if(a=='YES'){S.patrol[r]='Doing fine';screen('Patient is doing fine.')}
+ else if(a=='NO'){S.patrol[r]='Not alright';await toNurse('Room '+r+' answered NO. Please check.')}
+ else if(a){S.patrol[r]='Needs help';await toNurse('Assistance required! Room '+r)}
+ else{S.patrol[r]='UNRESPONSIVE';await toNurse('Room '+r+' UNRESPONSIVE. Physical check needed.')}
+ await sleep(2);if(last&&!$('repeat').checked)break}}
+/* ===== medicine delivery ===== */
+async function meds(){for(const m of MED){if(S.med[m.r])continue;S.act='Waiting for '+hm(m.t);screen('Next: Room '+m.r+' at '+hm(m.t));await until(()=>S.clock>=m.t);
+ S.act='Delivering medicine';screen('Delivering to Room '+m.r);await goTo(m.r);screen(m.p+', Room '+m.r+': '+m.m);await until(dt=>(drawer.position.z=Math.min(.45,drawer.position.z+dt*.4))>=.45);
+ const a=await ask(m.p+', please take '+m.m+'.',['RECEIVED','NOT RECEIVED'],m.r);
+ await until(dt=>(drawer.position.z=Math.max(0,drawer.position.z-dt*.4))<=0);
+ if(a=='RECEIVED')S.med[m.r]='Delivered';else{S.med[m.r]='Not confirmed';await toNurse('Medicine not confirmed in Room '+m.r+'.')}}
+ S.act='Medicine round complete';screen('No more scheduled deliveries.')}
+async function guide(k){S.kind='';S.act='Guiding visitor';screen('Follow me to '+LOC[k].name);await goTo(k);S.act='Arrived';screen('Destination reached: '+LOC[k].name);await sleep(2)}
+const replies=(r,o)=>o[0]=='RECEIVED'?'RECEIVED':r=='203'?'NEED HELP':'YES';
+async function obstacle(type){const k=bot.position.x>0?'reception':'doctor';S.pending=type;await guide(k);hum.visible=false;S.scen=null;S.detour=false}
+async function demo(){const say=(n,t)=>$('step').textContent='Step '+n+' of 13: '+t;S.demo=true;$('repeat').checked=false;
+ say(1,'start at home');await goHome();await sleep(2);say(2,'command: doctor’s cabin');await sleep(1);say(3,'guiding');await guide('doctor');
+ say(4,'command: pharmacy');await guide('pharmacy');say(5,'return home');await goHome();await sleep(2);
+ S.force=replies;S.patrol={};next=0;say(6,'patrol starts');S.kind='patrol';say(7,'checking all rooms');say(8,'Room 203 will ask for help');await patrol();
+ S.med={};S.clock=Math.max(S.clock,600);S.kind='meds';say(9,'medicine delivery');await meds();S.force=null;S.kind='';
+ say(10,'return home');await goHome();say(11,'low battery and charging');S.bat=19;alertN('Low battery (19%). Charging.');await until(()=>S.bat>=90);
+ say(12,'collision with a person');S.pending='B';const c=guide('reception');await until(()=>S.stuck);say(13,'press Manual recovery to continue');await c;S.scen=null;say(13,'mission continued after recovery')}
+const fresh=f=>()=>{if(S.stuck)return screen('Manual recovery required first.');reset();f()};
+[['Full demonstration',fresh(()=>mission(demo,'demo'))],['Guide to doctor',()=>mission(()=>guide('doctor'),'')],['Guide to pharmacy',()=>mission(()=>guide('pharmacy'),'')],['Patrol all rooms',()=>{next=0;mission(patrol,'patrol')}],
+['Patient needs help',()=>mission(async()=>{S.force=replies;await goTo('203');const a=await ask('Hello! Are you alright? Do you need any assistance?',['YES','NO','NEED HELP'],'203');S.force=null;S.patrol['203']='Needs help';await toNurse('Assistance required! Room 203')},'patrol')],
+['Medicine delivery',()=>{S.med={};S.clock=Math.max(S.clock,600);mission(meds,'meds')}],['Low battery charging',()=>{if(S.stuck)return;S.bat=19}],['Obstacle avoidance',()=>mission(()=>obstacle('A'),'')],['Collision and stuck',()=>mission(()=>obstacle('B'),'')],['Return home',()=>mission(async()=>{},'')]].forEach(([n,f])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>{exit();f()};$('scen').appendChild(b)});
+/* ===== assembly mode ===== */
+let prog=0,playing=false,saved;
+function setMode(m,p){if(S.mode=='ops'){saved=[bot.position.clone(),bot.rotation.y,S.paused];S.paused=true;bot.position.set(0,0,0);bot.rotation.y=0}
+ S.mode=m;prog=p;hosp.visible=false;$('asm').hidden=false;$('ops').hidden=true;orbit={a:.7,b:1.35,d:14,t:V(0,3.9,0)};follow=false}
+function exit(){if(S.mode=='ops')return;S.mode='ops';bot.position.copy(saved[0]);bot.rotation.y=saved[1];S.paused=saved[2];hosp.visible=true;$('asm').hidden=true;$('ops').hidden=false;preset('floor')}
+parts.forEach((g,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+g.userData.name;b.onclick=()=>select(i);$('parts').appendChild(b)});
+let sel=-1;function select(i){sel=i;$('info').textContent=parts[i].userData.name+': '+parts[i].userData.info}
+function layout(dt){const asm=S.mode!='ops';if(playing&&asm)prog=Math.min(15,prog+dt*.8);
+ parts.forEach((g,i)=>{const k=asm?1-Math.max(0,Math.min(1,prog-i)):0,y=g.userData.y;g.position.set(i==9?k*.5:i==8?-k*.3:0,y+k*i*.42,k*(i==1?.9:i==2?0:i==3?-.9:0));g.scale.setScalar(asm&&i==sel?1.12:1);
+  links[i].visible=asm&&k>.02;if(links[i].visible)links[i].geometry.setFromPoints([V(0,y,0),g.position.clone()]);tags[i].hide=!asm});
+ if(asm)$('stage').textContent=prog>=15?'Assembly complete':prog<=0?'All 15 parts separated':'Stage '+Math.ceil(prog)+' of 15: '+parts[Math.ceil(prog)-1].userData.name}
+/* ===== camera ===== */
+let orbit,follow=false;
+function preset(v){follow=v!='floor';const h=bot.rotation.y;orbit=v=='floor'?{a:0,b:.75,d:38,t:V(0,0,0)}:{a:v=='front'?h:v=='side'?h+1.57:v=='top'?0:h+2.6,b:v=='top'?.05:v=='follow'?.95:1.35,d:v=='follow'?10:6,t:V(0,1.2,0)}}
+preset('floor');const el=R.domElement;el.style.touchAction='none';const ptr=new Map();let moved=0;
+const zoom=f=>orbit.d=Math.max(3,Math.min(70,orbit.d*f));
+el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);ptr.set(e.pointerId,e);moved=0};
+el.onpointermove=e=>{const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o.clientX,dy=e.clientY-o.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+ if(ptr.size==2){const q=[...ptr.values()].find(x=>x.pointerId!=e.pointerId);zoom(Math.hypot(o.clientX-q.clientX,o.clientY-q.clientY)/Math.max(1,Math.hypot(e.clientX-q.clientX,e.clientY-q.clientY)))}
+ else{orbit.a-=dx*.006;orbit.b=Math.max(.05,Math.min(1.5,orbit.b-dy*.006))}ptr.set(e.pointerId,e)};
+el.onpointerup=el.onpointercancel=e=>{ptr.delete(e.pointerId);if(moved<5&&S.mode!='ops'){const r=el.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);const hit=ray.intersectObjects(parts,true)[0];if(hit){let o=hit.object;while(!parts.includes(o))o=o.parent;select(o.userData.i)}}};
+el.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.1:.9)},{passive:false});
+/* ===== controls ===== */
+function command(){const s=$('cmd').value.toLowerCase(),r=s.match(/20[1-5]/);const k=r?r[0]:/doctor/.test(s)?'doctor':/pharm/.test(s)?'pharmacy':/nurse/.test(s)?'nurse':/home|dock/.test(s)?'home':/reception/.test(s)?'reception':null;
+ if(!k){screen('I did not understand. Try doctor, pharmacy, nurse station, reception or room 201–205.');return}
+ mission(()=>guide(k),'')}
+function reset(){cancel();exit();bot.position.set(18.5,0,-2.2);bot.rotation.y=0;hum.visible=false;$('step').textContent='';Object.assign(S,{at:'home',docked:true,bat:100,job:null,kind:'',stuck:false,rec:0,lowRun:false,scen:null,emergency:false,clock:538,patrol:{},med:{}});next=0;log.length=0;$('alerts').textContent='None';screen('Hello! I am Med-IRA. How can I help?')}
+const act={go:command,patrol:()=>mission(patrol,'patrol'),stop:()=>{exit();cancel();S.job=null;S.kind='';mission(async()=>{},'')},meds:()=>mission(meds,'meds'),pause:()=>S.paused=true,resume:()=>S.paused=false,
+ emergency:()=>{exit();const where=S.at?LOC[S.at].name:'the corridor';if(S.stuck)return;mission(()=>toNurse('EMERGENCY raised at '+where+'.'),'emergency')},reset,recover:()=>recover(false),recoverHome:()=>recover(true),
+ explode:()=>{playing=false;setMode('explode',0)},assemble:()=>{setMode('assemble',0);playing=true},play:()=>{if(prog>=15)prog=0;playing=true},hold:()=>playing=false,step:()=>{playing=false;prog=Math.min(15,Math.floor(prog)+1)},rewind:()=>{playing=false;prog=0},exit};
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>act[b.dataset.a]());
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>preset(b.dataset.v));
+$('cmd').onkeydown=e=>{if(e.key=='Enter')command()};
+rooms.forEach(r=>$('room').add(new Option('Room '+r,r)));
+['Need water','Need nurse','Need doctor','Need assistance','Need medicine information'].forEach(n=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>{const r=$('room').value,m=MED.find(x=>x.r==r);alertN('Room '+r+': '+n);if(n=='Need medicine information')$('msg').textContent='Room '+r+' schedule: '+m.m+' at '+hm(m.t)+'. Ask the nurse for advice.';else $('msg').textContent='Request sent to nurse station for Room '+r+'.'};$('reqs').appendChild(b)});
+/* ===== main loop ===== */
+reset();let last=performance.now(),tick=0;
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;
+ S.moving=false;if(!S.paused&&S.mode=='ops'){S.bat=Math.max(0,Math.min(100,S.bat+(S.docked?5:-.05)*dt));
+  if(hum.visible&&S.scen=='B'&&!S.stuck&&!(S.rec>0)){hum.position.z=Math.max(0,hum.position.z-2*dt);if(Math.hypot(hum.position.x-bot.position.x,hum.position.z-bot.position.z)<.85){S.stuck=true;S.emergency=true;S.age=0;S.scen='hit';
+   const near=Object.values(LOC).reduce((a,b)=>Math.abs(b.door-bot.position.x)<Math.abs(a.door-bot.position.x)?b:a).name;alertN('COLLISION DETECTED in the corridor near '+near+'. Robot stuck, manual assistance required.');screen('COLLISION DETECTED. Please call staff.')}}
+  if(S.stuck){S.age+=dt;S.nav='Disabled'}
+  if(S.rec>0){S.rec-=dt;hum.position.z+=dt;if(S.rec<=0){S.stuck=false;S.emergency=false;hum.visible=false;S.scen=null;S.nav='Ready';alertN('Manual recovery complete. Navigation re-enabled.');screen('Recovered.');if(S.after){S.job=null;S.kind='';run(goHome)}}}
+  if(S.bat<20&&!S.lowRun&&!S.demo&&!S.stuck&&S.kind!='emergency')lowBattery();if(S.bat>=25)S.lowRun=false}
+ if(!S.paused){S.clock+=dt;waits.slice().forEach(w=>{if(w.g==gen&&w.fn(dt)){waits.splice(waits.indexOf(w),1);w.ok()}})}
+ if(S.mode=='ops')walkers.forEach(w=>{const near=w.position.distanceTo(bot.position)<1.1;if(near&&(w.position.x-bot.position.x)*w.vx<0)w.vx*=-1;w.position.x+=w.vx*dt;if(Math.abs(w.position.x)>16.5)w.vx=-Math.sign(w.position.x)*Math.abs(w.vx)});
+ layout(dt);if(S.moving)S.bat=Math.max(0,S.bat-.3*dt);chg.color.set(S.docked?(S.bat<100?0xffaa00:0x22cc55):0x2266aa);const on=S.emergency&&Math.floor(now/250)%2;lamp.color.set(on?0xff2222:0x552222);lamp.emissive.set(on?0xff0000:0);
+ const w=view.clientWidth,h=view.clientHeight;if(el.width!=Math.floor(w*R.getPixelRatio())||el.height!=Math.floor(h*R.getPixelRatio())){R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+ const t=follow?bot.position.clone().add(orbit.t):orbit.t,d=orbit.d*(S.mode=='ops'&&!follow?Math.max(1,1.4/cam.aspect):1);
+ cam.position.set(t.x+d*Math.sin(orbit.b)*Math.sin(orbit.a),t.y+d*Math.cos(orbit.b),t.z+d*Math.sin(orbit.b)*Math.cos(orbit.a));cam.lookAt(t);R.render(scene,cam);
+ labels.forEach(l=>{const v=l.obj.getWorldPosition(V(0,0,0));v.y+=l.h;if(S.mode!='ops')v.x+=1.4;v.project(cam);const show=(S.mode=='ops')!=tags.includes(l)&&v.z<1&&Math.abs(v.x)<1&&Math.abs(v.y)<1;l.d.style.display=show?'':'none';l.d.style.left=(v.x+1)*w/2+'px';l.d.style.top=(1-v.y)*h/2+'px'});
+ if((tick+=dt)>.3){tick=0;dash()}requestAnimationFrame(frame)}
+dash();requestAnimationFrame(frame);
+</script></body></html>
